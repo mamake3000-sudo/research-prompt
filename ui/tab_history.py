@@ -130,7 +130,7 @@ def render_tab_history(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -
                     basket_signals=diff_data["new_signals"],
                     region_meta=None,
                     include_region_details=False,
-                    priority_notebooks=[],
+                    priority_notebooks=diff_data.get("prev_notebooks", []),
                     layer1_docs=diff_data["new_docs"][:5],
                     layer2_docs=diff_data["new_docs"][5:10],
                     layer3_docs=[],

@@ -226,7 +226,7 @@ def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> 
                 "signals": chosen,
                 "from_radar": True,
             }
-            st.session_state["active_nav_tab"] = "🛠️ タブ2：3層スコープ＆メタ指令書ビルダー"
+            st.session_state["_pending_nav_tab"] = "🛠️ タブ2：3層スコープ＆メタ指令書ビルダー"
             st.rerun()
 
     if not filtered:
@@ -290,7 +290,7 @@ def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> 
                 act1, act2, act3 = st.columns(3)
                 if act1.button("🛠️ この1件だけでビルダーへ", key=f"single_send_{tid}", use_container_width=True):
                     st.session_state["pending_builder_payload"] = {"signals": [r], "from_radar": True}
-                    st.session_state["active_nav_tab"] = "🛠️ タブ2：3層スコープ＆メタ指令書ビルダー"
+                    st.session_state["_pending_nav_tab"] = "🛠️ タブ2：3層スコープ＆メタ指令書ビルダー"
                     st.rerun()
                 if act2.button("📌 HOLD（保留）", key=f"hold_{tid}", use_container_width=True):
                     ok, msg = update_topic_status(tid, "HOLD")

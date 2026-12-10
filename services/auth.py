@@ -70,7 +70,7 @@ def require_authentication() -> str:
     if st.session_state.get("authenticated", False):
         return str(st.session_state.get("auth_user", "authorized_user"))
 
-    st.title("🔐 Research Prompt Hub v2.0.1 ログイン")
+    st.title("🔐 Research Prompt Hub v2.0.2 ログイン")
     st.caption("Google AI Pro 連携・調査対象絞り込み＆メタ指令書ビルダー（完全無料・API消費ゼロ運用）")
     with st.form("login_form", clear_on_submit=False):
         pw = st.text_input("アクセスパスワード", type="password")

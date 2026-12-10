@@ -16,8 +16,8 @@ from config import (
     to_bool,
     today_jst_str,
 )
-from services.db_router import parse_region_scope_to_3tier, route_three_layer_sources
-from services.meta_prompt_engine import build_six_layer_meta_instruction
+from services.db_router import collect_notebook_candidates, parse_region_scope_to_3tier, route_three_layer_sources
+from services.meta_prompt_engine import build_six_layer_meta_instruction, plan_notebook_relay_phases
 from services.sheets_client import (
     append_generation_history,
     batch_mark_topics_used,
@@ -232,9 +232,76 @@ def render_tab_builder(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -
         st.session_state["active_region_meta"] = None
 
     # ------------------------------------------------------------------
-    # Step C：保有DB 3層スコープ自動ルーティング＆選択調整
+    # Step C：保有DB 3層スコープ自動ルーティング＆参照Notebook自由選択（全24冊・上限なし）
     # ------------------------------------------------------------------
-    st.markdown("#### Step C. 保有DB 3層スコープ（コア根拠 / 広域クロス / 対照・反証）")
+    st.markdown("#### Step C. 参照NotebookLM（全24冊自由選択）＆ 保有DB 3層スコープ")
+
+    nb_bundle = collect_notebook_candidates(
+        selected_cat_row=selected_cat_row,
+        basket_signals=basket_signals,
+        categories_df=active_cats,
+        snapshot_df=snapshot_df,
+    )
+    all_nb_options = nb_bundle["all_notebooks"]
+    rec_nbs = [n for n in nb_bundle["recommended_notebooks"] if n in all_nb_options]
+    cross_nbs = [n for n in nb_bundle["cross_notebooks"] if n in all_nb_options]
+
+    # カテゴリーまたはバスケット構成が変わった際のみ推奨セットへ自動同期（手動調整は維持）
+    basket_sig_ids = ",".join(str(s.get("topic_id", "")) for s in basket_signals)
+    nb_ctx_sig = f"{cat_l1}|{cat_l2}|{basket_sig_ids}"
+
+    # ウィジェット描画前の遅延アクション反映（隣接NB追加／推奨リセット）
+    pending_nb_action = st.session_state.pop("_pending_nb_action", None)
+    if pending_nb_action == "reset_rec":
+        st.session_state["bld_selected_notebooks"] = list(rec_nbs)
+        st.session_state["_last_nb_ctx_sig"] = nb_ctx_sig
+    elif pending_nb_action == "add_cross":
+        cur_list = list(st.session_state.get("bld_selected_notebooks", rec_nbs))
+        for cn in cross_nbs:
+            if cn not in cur_list:
+                cur_list.append(cn)
+        st.session_state["bld_selected_notebooks"] = cur_list
+        st.session_state["_last_nb_ctx_sig"] = nb_ctx_sig
+    elif st.session_state.get("_last_nb_ctx_sig") != nb_ctx_sig or "bld_selected_notebooks" not in st.session_state:
+        st.session_state["bld_selected_notebooks"] = list(rec_nbs)
+        st.session_state["_last_nb_ctx_sig"] = nb_ctx_sig
+    else:
+        st.session_state["bld_selected_notebooks"] = [
+            n for n in st.session_state.get("bld_selected_notebooks", []) if n in all_nb_options
+        ]
+
+    priority_notebooks = st.multiselect(
+        "📚 参照する NotebookLM（上限なし・保有24冊から自由に追加/解除可／4冊以上で分割精読リレー自動適用）",
+        options=all_nb_options,
+        key="bld_selected_notebooks",
+    )
+
+    nb_btn_c1, nb_btn_c2 = st.columns([1.4, 1.0])
+    with nb_btn_c1:
+        if cross_nbs:
+            if st.button(
+                f"➕ 隣接カテゴリー推奨NBも追加（+{len(cross_nbs)}冊）",
+                key="btn_add_cross_nbs",
+                use_container_width=True,
+            ):
+                st.session_state["_pending_nb_action"] = "add_cross"
+                st.rerun()
+        else:
+            st.caption("全24冊（日銀6・公庫6・海外6・国際経済6）から任意に選択できます。")
+    with nb_btn_c2:
+        if st.button("🔄 推奨セットへ戻す", key="btn_reset_rec_nbs", use_container_width=True):
+            st.session_state["_pending_nb_action"] = "reset_rec"
+            st.rerun()
+
+    max_nb_per_turn = LIMITS.get("MAX_NOTEBOOKS_PER_TURN", 3)
+    if len(priority_notebooks) > max_nb_per_turn:
+        nb_phases = plan_notebook_relay_phases(priority_notebooks, max_nb_per_turn)
+        st.info(
+            f"🔁 **分割精読リレー自動適用中**：参照Notebookが **{len(priority_notebooks)}冊**（1ターン推奨上限 {max_nb_per_turn}冊超過）のため、"
+            f"メタ指令書へ **全{len(nb_phases) + 1}段階（1ターン最大{max_nb_per_turn}冊×{len(nb_phases)}フェーズ＋最終統合）** の連続リレー指示を自動挿入します。"
+        )
+    else:
+        st.caption(f"現在 **{len(priority_notebooks)}冊** 選択中（3冊以内のため単一ターン精読モード）")
 
     routed = route_three_layer_sources(
         snapshot_df=snapshot_df,
@@ -244,12 +311,7 @@ def render_tab_builder(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -
         basket_signals=basket_signals,
         region_meta=region_meta,
         free_text=f"{theme_title} {user_memo} {angle}",
-    )
-
-    priority_notebooks = routed["priority_notebooks"]
-    st.caption(
-        "📚 **推奨NotebookLM（最大3冊目安・実在正式名）**: "
-        + (", ".join(f"`{n}`" for n in priority_notebooks) if priority_notebooks else "該当なし")
+        override_priority_notebooks=priority_notebooks,
     )
 
     t_l1, t_l2, t_l3, t_stat = st.tabs([
@@ -370,10 +432,15 @@ def render_tab_builder(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -
 
     res_b = st.session_state.get("last_builder_result")
     if res_b:
-        k1, k2, k3 = st.columns(3)
+        k1, k2, k3, k4 = st.columns(4)
         k1.metric("文字数", f"{res_b['char_count']:,} 文字")
         k2.metric("概算トークン", f"約 {res_b['est_tokens']:,} tokens")
-        k3.metric("Tier3 事前投入URL", f"{len(res_b['preload_urls'])} 本")
+        k3.metric(
+            "参照Notebook",
+            f"{res_b.get('notebook_count', 0)}冊"
+            + ("（分割リレー）" if res_b.get("notebook_relay_active") else ""),
+        )
+        k4.metric("Tier3 事前投入URL", f"{len(res_b['preload_urls'])} 本")
 
         if res_b.get("recommend_relay"):
             st.warning(

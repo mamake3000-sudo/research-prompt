@@ -1,12 +1,12 @@
-"""Research Prompt Hub v2.0.1 — 共通設定・定数・スキーマ・プリセット定義."""
+"""Research Prompt Hub v2.0.2 — 共通設定・定数・スキーマ・プリセット定義."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
-APP_VERSION = "2.0.1"
-APP_TITLE = "Research Prompt Hub v2.0.1（DB統合 調査意思決定＆メタ指令書ビルダー）"
+APP_VERSION = "2.0.2"
+APP_TITLE = "Research Prompt Hub v2.0.2（DB統合 調査意思決定＆メタ指令書ビルダー）"
 JST = timezone(timedelta(hours=9))
 
 # ハブ・スプレッドシート全8シート名（00_Setup_HubSheet.gs v2.0.1 完全準拠）
@@ -81,6 +81,7 @@ SHEET_COLUMNS: Dict[str, List[str]] = {
 # 3層スコープ＆参照推奨上限（basic_design_v2.0.1.md Section 5.1 / A-3）
 LIMITS: Dict[str, int] = {
     "MAX_NOTEBOOKS_RECOMMENDED": 3,
+    "MAX_NOTEBOOKS_PER_TURN": 3,
     "LAYER1_CORE_MAX": 5,
     "LAYER2_CROSS_MAX": 10,
     "LAYER3_COUNTER_MAX": 5,
@@ -246,6 +247,38 @@ REAL_NOTEBOOK_NAME_MAP: Dict[str, str] = {
     "国際経済_05": "国際経済_気候変動・GX＆環境",
     "国際経済_06": "国際経済_中小企業＆地域開発",
 }
+
+# 保有実在24冊 NotebookLM 正式 displayName マスタ一覧（キャップ解除・自由選択用）
+ALL_REAL_NOTEBOOKS: List[str] = [
+    # 日本銀行（6冊）
+    "日銀_01_金融政策・景気見通し・政策検証",
+    "日銀_02_金融システム・考査・金融高度化・決済",
+    "日銀_03_マクロ統計・景況調査",
+    "日銀_04_調査研究・専門論文",
+    "日銀_05_幹部講演・記者会見",
+    "日銀_06_市場調節・金融市場動向・日銀業務財務",
+    # 日本政策金融公庫（6冊）
+    "公庫_01_ディスクロージャー＆広報誌",
+    "公庫_02_中小企業_景況動向＆マクロ統計データ",
+    "公庫_03_中小企業_総合研究所・学術論文＆専門研究",
+    "公庫_04_中小企業_創業・経営課題・テーマ別実態調査",
+    "公庫_05_中小企業_事業承継・施策経営情報",
+    "公庫_06_農林水産事業・食農ビジネス",
+    # 海外情報：外務省・JETRO（6冊）
+    "海外_01_マクロ白書＆グローバル情勢",
+    "海外_02_進出日系企業実態調査・統計",
+    "海外_03_国・地域別情報・制度・産業通商規制",
+    "海外_04_テーマ別調査",
+    "海外_05_地域分析レポート（現地知見）",
+    "海外_06_海外安全・リスク管理・官民連携",
+    # 国際経済：OECD等（6冊）
+    "国際経済_マクロ経済＆国際通商",
+    "国際経済_デジタル・AI＆先端技術",
+    "国際経済_税制・金融＆企業統治",
+    "国際経済_雇用・労働＆人的資本",
+    "国際経済_気候変動・GX＆環境",
+    "国際経済_中小企業＆地域開発",
+]
 
 # 視点別非破壊ソートブースト用キーワード（+10点）
 PERSONA_BOOST_KEYWORDS: Dict[str, List[str]] = {

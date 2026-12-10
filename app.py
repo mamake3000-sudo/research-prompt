@@ -1,4 +1,4 @@
-"""Research Prompt Hub v2.0.1 — Streamlit メインエントリポイント."""
+"""Research Prompt Hub v2.0.2 — Streamlit メインエントリポイント."""
 
 from __future__ import annotations
 
@@ -72,7 +72,10 @@ def main() -> None:
             st.session_state["_pending_scene_preset"] = pkey
             st.rerun()
 
-    # ナビゲーション（タブ1→タブ2のプログラマティック遷移に対応）
+    # ナビゲーション（タブ1→タブ2のプログラマティック遷移：ウィジェット描画前に遅延反映）
+    pending_nav = st.session_state.pop("_pending_nav_tab", None)
+    if pending_nav in NAV_TABS:
+        st.session_state["active_nav_tab"] = pending_nav
     if st.session_state.get("active_nav_tab") not in NAV_TABS:
         st.session_state["active_nav_tab"] = NAV_TABS[0]
 

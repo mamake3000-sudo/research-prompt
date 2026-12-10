@@ -132,6 +132,19 @@ def _format_doc_line(doc: Dict[str, Any], compact: bool) -> str:
     return "\n".join(parts)
 
 
+def plan_notebook_relay_phases(
+    notebooks: List[str], max_per_turn: int = LIMITS["MAX_NOTEBOOKS_PER_TURN"]
+) -> List[List[str]]:
+    """選択されたNotebook一覧を1ターン最大 max_per_turn 冊ずつの精読フェーズへ分割する."""
+    cleaned: List[str] = []
+    for nb in notebooks or []:
+        norm = normalize_notebook_name(nb)
+        if norm and norm not in cleaned:
+            cleaned.append(norm)
+    step = max(1, int(max_per_turn))
+    return [cleaned[i : i + step] for i in range(0, len(cleaned), step)]
+
+
 def collect_tier3_preload_urls(
     selected_docs: List[Dict[str, Any]],
     basket_signals: List[Dict[str, Any]],
@@ -313,11 +326,15 @@ def build_six_layer_meta_instruction(
 
     all_docs = layer1_docs + layer2_docs + layer3_docs
     tier3_urls, gnews_urls = collect_tier3_preload_urls(all_docs, basket_signals)
+    max_nb_per_turn = LIMITS.get("MAX_NOTEBOOKS_PER_TURN", 3)
+    norm_notebooks = [nb for chunk in plan_notebook_relay_phases(priority_notebooks, max_nb_per_turn) for nb in chunk]
+    nb_phases = plan_notebook_relay_phases(norm_notebooks, max_nb_per_turn)
+    nb_relay_active = len(norm_notebooks) > max_nb_per_turn
     need_relay = (
-        target_tool == "STEPWISE_3STAGE"
+        nb_relay_active
+        or target_tool == "STEPWISE_3STAGE"
         or depth_level == "LV4"
         or len(all_docs) >= 12
-        or len(priority_notebooks) > LIMITS["MAX_NOTEBOOKS_RECOMMENDED"]
     )
 
     # 司令2: 地域コンテキスト整形
@@ -347,7 +364,16 @@ def build_six_layer_meta_instruction(
     basket_block = "\n".join(sig_lines) if sig_lines else "- （特定シグナル未選択：下記テーマ設定から直接調査プロンプトを設計）"
 
     # 司令3: 3層スコープ＆マクロ統計＆ディクショナリ注意点整形
-    nb_line = ", ".join(f"`{nb}`" for nb in priority_notebooks) if priority_notebooks else "（対象カテゴリーに応じて保有24冊から最大3冊選定）"
+    nb_line = ", ".join(f"`{nb}`" for nb in norm_notebooks) if norm_notebooks else "（対象カテゴリーに応じて保有24冊から選定）"
+    if nb_relay_active:
+        nb_label = (
+            f"参照対象NotebookLM（全{len(norm_notebooks)}冊・キャップ解除／"
+            f"自動分割精読リレー：1ターン最大{max_nb_per_turn}冊×{len(nb_phases)}フェーズ＋最終統合）"
+        )
+    elif norm_notebooks:
+        nb_label = f"参照対象NotebookLM（全{len(norm_notebooks)}冊／単一ターン精読可）"
+    else:
+        nb_label = "参照対象NotebookLM（保有24冊から選定）"
     l1_lines = [_format_doc_line(d, compact=False if not compact else True) for d in layer1_docs] or ["- （自動該当なし：優先Notebookおよび下記統計をコア根拠とせよ）"]
     l2_lines = [_format_doc_line(d, compact=compact) for d in layer2_docs] or ["- （隣接領域のクロス検証資料はAI側で保有DB・公的一次情報から補完提案せよ）"]
     l3_lines = [_format_doc_line(d, compact=compact) for d in layer3_docs] or ["- （対照・反証視点は下記対照系列およびレッドチーミング規則に基づき設計せよ）"]
@@ -411,7 +437,27 @@ def build_six_layer_meta_instruction(
             f"- **設計指示**：ゼロから一般論を書き直さず、**前回基準日（{since_d}）以降に発生した新規統計異常・新着一次資料・前提崩壊の変化点**に焦点を当てた「差分アップデート調査プロンプト」を設計すること。\n"
         )
 
-    relay_block = f"\n### 分割精読 → 統合合成リレー指定\n{relay_policy_txt}\n" if need_relay else ""
+    relay_block = ""
+    if need_relay:
+        if nb_relay_active:
+            phase_lines = [
+                f"- **Phase {idx}（NotebookLM {len(chunk)}冊精読）**：" + ", ".join(f"`{nb}`" for nb in chunk)
+                for idx, chunk in enumerate(nb_phases, start=1)
+            ]
+            final_phase_no = len(nb_phases) + 1
+            phase_lines.append(
+                f"- **Phase {final_phase_no}（全フェーズ統合・矛盾照合＆レッドチーム反証）**："
+                f"Phase 1〜{len(nb_phases)} で抽出した全ファクト・統計値・引用出典を統合し、DB間の見解差異と反証リスクを検証した最終レポートを生成する。"
+            )
+            relay_block = (
+                f"\n### 分割精読 → 統合合成リレー自動指定（参照Notebook {len(norm_notebooks)}冊 ＞ 1ターン上限{max_nb_per_turn}冊）\n"
+                f"- 1ターンで4冊以上のNotebookLMを同時参照すると精読精度の低下やタイムアウトを招くため、"
+                f"以下の**{final_phase_no}段階連続リレー用プロンプト群**（各ターン最大{max_nb_per_turn}冊）を順番に実行できる形式で設計すること。\n"
+                f"{chr(10).join(phase_lines)}\n"
+                f"- 共通リレー方針：{relay_policy_txt}\n"
+            )
+        else:
+            relay_block = f"\n### 分割精読 → 統合合成リレー指定\n{relay_policy_txt}\n"
 
     prompt = f"""# {title_prefix}
 
@@ -435,7 +481,7 @@ def build_six_layer_meta_instruction(
 {basket_block}
 
 ## 司令3：保有データベース最大活用ディレクティブ（3層スコープ＆3段階ティア）
-- **優先NotebookLM（1ターン最大3冊目安）**：{nb_line}
+- **{nb_label}**：{nb_line}
 - **Layer 1（コア根拠：結論の土台となる一次資料）**：
 {chr(10).join(l1_lines)}
 - **Layer 2（広域クロス検証：隣接カテゴリー・他DB・サプライチェーン連想）**：
@@ -466,6 +512,9 @@ def build_six_layer_meta_instruction(
         "char_count": char_count,
         "est_tokens": est_tokens,
         "recommend_relay": char_count > LIMITS["COMPACT_TARGET_MAX_CHARS"],
+        "notebook_count": len(norm_notebooks),
+        "notebook_relay_active": nb_relay_active,
+        "notebook_relay_phases": nb_phases,
         "preload_urls": tier3_urls,
         "gnews_urls": gnews_urls,
         "output_kind": output_kind,

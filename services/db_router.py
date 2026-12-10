@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import pandas as pd
 
 from config import (
+    ALL_REAL_NOTEBOOKS,
     LIMITS,
     PERSONA_BOOST_KEYWORDS,
     normalize_notebook_name,
@@ -26,7 +27,19 @@ def _parse_date_safe(val: Any) -> Optional[datetime]:
         return None
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y/%m/%d", "%Y-%m"):
         try:
-            return datetime.strptime(s[: len(fmt.replace("%Y", "2026").replace("%m", "01").replace("%d", "01").replace("%H", "00").replace("%M", "00").replace("%S", "00"))], fmt)
+            return datetime.strptime(
+                s[
+                    : len(
+                        fmt.replace("%Y", "2026")
+                        .replace("%m", "01")
+                        .replace("%d", "01")
+                        .replace("%H", "00")
+                        .replace("%M", "00")
+                        .replace("%S", "00")
+                    )
+                ],
+                fmt,
+            )
         except ValueError:
             continue
     m = re.match(r"^(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?", s)
@@ -70,7 +83,9 @@ def get_macro_db_ids(registry_df: pd.DataFrame) -> Set[str]:
     return out
 
 
-def compute_persona_display_score(row: Dict[str, Any], persona: str, active_region_tokens: Optional[List[str]] = None) -> int:
+def compute_persona_display_score(
+    row: Dict[str, Any], persona: str, active_region_tokens: Optional[List[str]] = None
+) -> int:
     """視点切替時の非破壊表示ソートスコアを算出する（シート値は改変しない・最大+10点ブースト）."""
     base = safe_int(row.get("total_score_100"), default=0)
     if base <= 0:
@@ -85,7 +100,6 @@ def compute_persona_display_score(row: Dict[str, Any], persona: str, active_regi
     )
     boost = 0
 
-    # 視点一致またはキーワード一致
     row_persona = str(row.get("persona", "BOTH")).upper()
     if p != "HYBRID" and row_persona == p:
         boost += 5
@@ -114,7 +128,6 @@ def parse_region_scope_to_3tier(region_scope: str, regions_df: pd.DataFrame) -> 
     parts = [p.strip() for p in re.split(r"[/／,、\s]+", raw) if p.strip()]
     active_df = regions_df[regions_df["is_active"].apply(to_bool)] if "is_active" in regions_df.columns else regions_df
 
-    # 3階層フル指定一致
     if len(parts) >= 3:
         sub = active_df[
             (active_df["region_l1_area"].astype(str) == parts[0])
@@ -125,7 +138,6 @@ def parse_region_scope_to_3tier(region_scope: str, regions_df: pd.DataFrame) -> 
             r = sub.iloc[0]
             return (str(r["region_l1_area"]), str(r["region_l2_pref"]), str(r["region_l3_district"]))
 
-    # 都道府県または地区・都市の部分一致
     for token in reversed(parts):
         if len(token) < 2:
             continue
@@ -157,6 +169,73 @@ def _extract_tokens(text: str) -> List[str]:
     return out
 
 
+def collect_notebook_candidates(
+    selected_cat_row: Optional[Dict[str, Any]],
+    basket_signals: List[Dict[str, Any]],
+    categories_df: Optional[pd.DataFrame],
+    snapshot_df: Optional[pd.DataFrame],
+) -> Dict[str, List[str]]:
+    """キャップなしで推奨Notebook（コア＋バスケット関連）と隣接カテゴリーNotebook・全24冊候補を収集する."""
+    recommended: List[str] = []
+    cross_nbs: List[str] = []
+    cross_cat_ids: Set[str] = set()
+
+    def _add_unique(target: List[str], raw_nb: str) -> None:
+        norm = normalize_notebook_name(raw_nb)
+        if norm and norm not in target:
+            target.append(norm)
+
+    # 1. 選択カテゴリーの優先Notebook（キャップなし）
+    if selected_cat_row:
+        for nb in parse_csv_tokens(selected_cat_row.get("priority_notebooks")):
+            _add_unique(recommended, nb)
+        cross_cat_ids.update(parse_csv_tokens(selected_cat_row.get("cross_category_ids")))
+
+    # 2. バスケット選択シグナル群のカテゴリー＆紐づき資料に由来するNotebook（複数掛け合わせ対応）
+    basket_cat_l2s: Set[str] = set()
+    basket_doc_ids: Set[str] = set()
+    for sig in basket_signals or []:
+        c2 = str(sig.get("category_l2", "")).strip()
+        if c2:
+            basket_cat_l2s.add(c2)
+        basket_doc_ids.update(parse_csv_tokens(sig.get("matched_doc_ids")))
+
+    if categories_df is not None and not categories_df.empty and basket_cat_l2s:
+        sub_sig_cats = categories_df[categories_df["category_l2"].astype(str).isin(basket_cat_l2s)]
+        for _, crow in sub_sig_cats.iterrows():
+            for nb in parse_csv_tokens(crow.get("priority_notebooks")):
+                _add_unique(recommended, nb)
+            cross_cat_ids.update(parse_csv_tokens(crow.get("cross_category_ids")))
+
+    if snapshot_df is not None and not snapshot_df.empty and basket_doc_ids:
+        sub_docs = snapshot_df[snapshot_df["snapshot_id"].astype(str).isin(basket_doc_ids)]
+        for _, drow in sub_docs.iterrows():
+            nb_val = normalize_notebook_name(str(drow.get("notebook_name", "")))
+            if nb_val in ALL_REAL_NOTEBOOKS:
+                _add_unique(recommended, nb_val)
+
+    # 3. 隣接カテゴリー（cross_category_ids）の推奨Notebook（ワンクリック追加候補）
+    if categories_df is not None and not categories_df.empty and cross_cat_ids:
+        sub_cross = categories_df[categories_df["cat_id"].astype(str).isin(cross_cat_ids)]
+        for _, crow in sub_cross.iterrows():
+            for nb in parse_csv_tokens(crow.get("priority_notebooks")):
+                norm = normalize_notebook_name(nb)
+                if norm and norm not in recommended and norm not in cross_nbs:
+                    cross_nbs.append(norm)
+
+    # 4. 全24冊＋マスタ/推奨に存在する正規化済みNotebook一覧（選択肢用）
+    all_options: List[str] = list(ALL_REAL_NOTEBOOKS)
+    for nb in recommended + cross_nbs:
+        if nb and nb not in all_options:
+            all_options.append(nb)
+
+    return {
+        "recommended_notebooks": recommended,
+        "cross_notebooks": cross_nbs,
+        "all_notebooks": all_options,
+    }
+
+
 def route_three_layer_sources(
     snapshot_df: pd.DataFrame,
     categories_df: pd.DataFrame,
@@ -166,26 +245,30 @@ def route_three_layer_sources(
     region_meta: Optional[Dict[str, Any]] = None,
     free_text: str = "",
     ref_dt: Optional[datetime] = None,
+    override_priority_notebooks: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """basic_design_v2.0.1.md Section 5.1 準拠の3層スコープ自動ルーティングを実行する.
-
-    Returns:
-        {
-          "priority_notebooks": List[str],        # 実在正式名（最大3冊推奨）
-          "layer1_core": List[Dict],              # Layer 1 コア根拠（推奨3〜5件）
-          "layer2_cross": List[Dict],             # Layer 2 広域クロス検証（推奨5〜10件）
-          "layer3_counter": List[Dict],           # Layer 3 対照・反証枠（推奨3〜5件）
-          "macro_series": List[Dict],             # 関連マクロ統計系列（推奨10系列）
-          "counterpart_series_ids": List[str],    # 統計ディクショナリ対照系列一覧
-          "pitfall_notes": List[str],             # 解釈注意点メモ一覧
-        }
-    """
+    """basic_design_v2.0.1.md Section 5.1 ＋ v2.0.2 Notebookキャップ解除準拠の3層スコープ自動ルーティング."""
     ref_time = ref_dt or now_jst()
     macro_db_ids = get_macro_db_ids(registry_df)
 
-    # 1. コア優先DB・Notebook・Series_ID・キーワードの集約
+    # 1. 参照Notebook（キャップなし・UI自由選択の上書きに対応）
+    nb_bundle = collect_notebook_candidates(
+        selected_cat_row=selected_cat_row,
+        basket_signals=basket_signals,
+        categories_df=categories_df,
+        snapshot_df=snapshot_df,
+    )
+    if override_priority_notebooks is not None:
+        priority_notebooks: List[str] = []
+        for nb in override_priority_notebooks:
+            norm_nb = normalize_notebook_name(nb)
+            if norm_nb and norm_nb not in priority_notebooks:
+                priority_notebooks.append(norm_nb)
+    else:
+        priority_notebooks = list(nb_bundle["recommended_notebooks"])
+
+    # 2. コア優先DB・Series_ID・キーワードの集約
     priority_dbs: Set[str] = set()
-    priority_notebooks: List[str] = []
     priority_macro_codes: Set[str] = set()
     core_keywords: List[str] = []
     cross_cat_ids: Set[str] = set()
@@ -196,16 +279,11 @@ def route_three_layer_sources(
 
     if selected_cat_row:
         priority_dbs.update(parse_csv_tokens(selected_cat_row.get("priority_db_ids")))
-        for nb in parse_csv_tokens(selected_cat_row.get("priority_notebooks")):
-            norm_nb = normalize_notebook_name(nb)
-            if norm_nb and norm_nb not in priority_notebooks:
-                priority_notebooks.append(norm_nb)
         priority_macro_codes.update(c.upper() for c in parse_csv_tokens(selected_cat_row.get("priority_macro_codes")))
         core_keywords.extend(parse_csv_tokens(selected_cat_row.get("routing_keywords")))
         cross_cat_ids.update(parse_csv_tokens(selected_cat_row.get("cross_category_ids")))
         counter_keywords.extend(parse_csv_tokens(selected_cat_row.get("counter_check_keywords")))
 
-    # バスケット選択シグナル群から直接紐づく資料・統計・対照系列・注意点を統合
     for sig in basket_signals or []:
         basket_doc_ids.update(parse_csv_tokens(sig.get("matched_doc_ids")))
         for mc in parse_csv_tokens(sig.get("matched_macro_codes")):
@@ -218,7 +296,6 @@ def route_three_layer_sources(
             pitfall_notes.append(pf)
         core_keywords.extend(_extract_tokens(str(sig.get("title", "")) + " " + str(sig.get("category_l2", ""))))
 
-    # 地域コンテキスト語
     region_tokens: List[str] = []
     if region_meta:
         for k in ("region_l2_pref", "region_l3_district", "major_cities", "key_industries", "regional_stat_keywords"):
@@ -228,7 +305,7 @@ def route_three_layer_sources(
     free_tokens = _extract_tokens(free_text)
     core_kw_lower = [k.lower() for k in (core_keywords + free_tokens) if len(k) >= 2]
 
-    # 2. 隣接カテゴリー（cross_category_ids）から Layer 2 広域連想語・DBを収集
+    # 3. 隣接カテゴリー（cross_category_ids）から Layer 2 広域連想語・DBを収集
     cross_dbs: Set[str] = set()
     cross_kw_lower: List[str] = []
     cross_macro_codes: Set[str] = set()
@@ -244,7 +321,9 @@ def route_three_layer_sources(
 
     if snapshot_df is None or snapshot_df.empty:
         return {
-            "priority_notebooks": priority_notebooks[: LIMITS["MAX_NOTEBOOKS_RECOMMENDED"]],
+            "priority_notebooks": priority_notebooks,
+            "cross_notebooks": nb_bundle["cross_notebooks"],
+            "all_notebooks": nb_bundle["all_notebooks"],
             "layer1_core": [],
             "layer2_cross": [],
             "layer3_counter": [],
@@ -253,7 +332,7 @@ def route_three_layer_sources(
             "pitfall_notes": pitfall_notes,
         }
 
-    # 3. 全スナップショット行をスコアリングし、文書系 vs マクロ統計系へ分離
+    # 4. 全スナップショット行をスコアリングし、文書系 vs マクロ統計系へ分離
     doc_candidates: List[Dict[str, Any]] = []
     macro_candidates: List[Dict[str, Any]] = []
 
@@ -266,7 +345,6 @@ def route_three_layer_sources(
 
         doc_code = str(rec.get("doc_or_series_id", "")).strip()
         doc_code_upper = doc_code.upper()
-        title = str(rec.get("title", "")).strip()
         norm_nb = normalize_notebook_name(str(rec.get("notebook_name", "")))
         rec["notebook_name_resolved"] = norm_nb
 
@@ -276,7 +354,6 @@ def route_three_layer_sources(
         ).lower()
         fresh = _relative_freshness_bonus(str(rec.get("published_date", "")), ref_time)
 
-        # コアスコア
         core_sc = fresh
         if sid in basket_doc_ids:
             core_sc += 45
@@ -295,10 +372,11 @@ def route_three_layer_sources(
         reg_hits = sum(1 for rt in region_tokens[:15] if rt.lower() in hay)
         core_sc += min(20, reg_hits * 6)
 
-        # クロス検証スコア（Layer 2）
         cross_sc = fresh
         if db_id in cross_dbs and db_id not in priority_dbs:
             cross_sc += 14
+        if norm_nb and norm_nb in priority_nb_set:
+            cross_sc += 8
         cross_hits = sum(1 for kw in cross_kw_lower[:30] if kw in hay)
         cross_sc += min(30, cross_hits * 4)
         if doc_code_upper and doc_code_upper in cross_macro_codes:
@@ -306,7 +384,6 @@ def route_three_layer_sources(
         if str(rec.get("counterpart_refs", "")).strip():
             cross_sc += 6
 
-        # 対照・反証スコア（Layer 3）
         counter_sc = fresh // 2
         if doc_code_upper and doc_code_upper in counterpart_series_set:
             counter_sc += 45
@@ -320,7 +397,6 @@ def route_three_layer_sources(
         rec["_counter_score"] = counter_sc
 
         if db_id in macro_db_ids:
-            # ディクショナリ対照系列＆注意点の補完収集
             if doc_code_upper in priority_macro_codes:
                 for cp in parse_csv_tokens(rec.get("counterpart_refs")):
                     if cp.upper() not in counterpart_series_set:
@@ -332,7 +408,7 @@ def route_three_layer_sources(
         else:
             doc_candidates.append(rec)
 
-    # 4. Layer 1 / Layer 2 / Layer 3 へ重複なく役割振分
+    # 5. Layer 1 / Layer 2 / Layer 3 へ重複なく役割振分
     used_sids: Set[str] = set()
 
     doc_candidates.sort(key=lambda x: (x["_core_score"], str(x.get("published_date", ""))), reverse=True)
@@ -344,7 +420,6 @@ def route_three_layer_sources(
             layer1_core.append(d)
             used_sids.add(d["snapshot_id"])
 
-    # Layer 3（対照・反証枠）を先に確保し確証バイアス排除枠を保証
     counter_pool = [d for d in doc_candidates if d["snapshot_id"] not in used_sids] + [
         m for m in macro_candidates if m["_counter_score"] >= 20
     ]
@@ -357,7 +432,6 @@ def route_three_layer_sources(
             layer3_counter.append(item)
             used_sids.add(item["snapshot_id"])
 
-    # Layer 2（広域クロス検証枠）
     cross_pool = [d for d in doc_candidates if d["snapshot_id"] not in used_sids]
     cross_pool.sort(key=lambda x: (x["_cross_score"], x["_core_score"]), reverse=True)
     layer2_cross: List[Dict[str, Any]] = []
@@ -368,18 +442,18 @@ def route_three_layer_sources(
             layer2_cross.append(d)
             used_sids.add(d["snapshot_id"])
 
-    # マクロ統計系列（最大10系列推奨）
     macro_candidates.sort(
         key=lambda x: (max(x["_core_score"], x["_counter_score"]), str(x.get("published_date", ""))),
         reverse=True,
     )
     macro_series = [
-        m for m in macro_candidates
-        if m["_core_score"] >= 12 or m["_counter_score"] >= 20
+        m for m in macro_candidates if m["_core_score"] >= 12 or m["_counter_score"] >= 20
     ][: LIMITS["MAX_MACRO_SERIES_RECOMMENDED"]]
 
     return {
-        "priority_notebooks": priority_notebooks[: LIMITS["MAX_NOTEBOOKS_RECOMMENDED"]],
+        "priority_notebooks": priority_notebooks,
+        "cross_notebooks": nb_bundle["cross_notebooks"],
+        "all_notebooks": nb_bundle["all_notebooks"],
         "layer1_core": layer1_core,
         "layer2_cross": layer2_cross,
         "layer3_counter": layer3_counter,
@@ -399,12 +473,17 @@ def extract_diff_updates_since_history(
     cat_l2 = str(parent_history.get("category_l2", "")).strip()
     cat_l1 = str(parent_history.get("category_l1", "")).strip()
     prev_ids: Set[str] = set()
+    prev_notebooks: List[str] = []
     try:
         parsed_prev = json.loads(str(parent_history.get("selected_sources_json", "{}") or "{}"))
         if isinstance(parsed_prev, dict):
             for k in ("layer1_ids", "layer2_ids", "layer3_ids", "doc_ids"):
                 for sid in parsed_prev.get(k, []) or []:
                     prev_ids.add(str(sid))
+            for nb in parsed_prev.get("priority_notebooks", []) or []:
+                norm = normalize_notebook_name(str(nb))
+                if norm and norm not in prev_notebooks:
+                    prev_notebooks.append(norm)
         elif isinstance(parsed_prev, list):
             for item in parsed_prev:
                 if isinstance(item, dict) and item.get("snapshot_id"):
@@ -448,4 +527,5 @@ def extract_diff_updates_since_history(
         "since_date": base_str or "前回調査日",
         "new_docs": new_docs[:10],
         "new_signals": new_signals[:8],
+        "prev_notebooks": prev_notebooks,
     }
