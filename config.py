@@ -1,12 +1,12 @@
-"""Research Prompt Hub v2.2.1 — 共通設定・定数・スキーマ・プリセット定義."""
+"""Research Prompt Hub v2.2.2 — 共通設定・定数・スキーマ・プリセット定義."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
-APP_VERSION = "2.2.1"
-APP_TITLE = "Research Prompt Hub v2.2.1（DB統合 調査意思決定＆メタ指令書・レポート資産庫）"
+APP_VERSION = "2.2.2"
+APP_TITLE = "Research Prompt Hub v2.2.2（DB統合 調査意思決定＆メタ指令書・レポート資産庫）"
 JST = timezone(timedelta(hours=9))
 
 # ハブ・スプレッドシート全8シート名（00_Setup_HubSheet.gs v2.0.1 完全準拠）

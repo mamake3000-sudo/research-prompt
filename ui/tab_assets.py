@@ -178,24 +178,55 @@ def _render_subview_browse(
     m3.metric("📚 独立テーマ系列数", f"{series_cnt}系列")
     m4.metric("📄 Google Doc連携済", f"{doc_linked_cnt}件")
 
-    # 2階層カテゴリーピル（ui/widgets.py 共通ピル）
+    # 2階層カテゴリーピル（ui/widgets.py 共通ピル・v2.2.2: マスタ＋実データ完全連動＆件数バッジ表示）
+    l1_series_clean = df["category_l1"].fillna("").astype(str).str.strip()
+    l1_counts: Dict[str, int] = l1_series_clean[l1_series_clean != ""].value_counts().to_dict()
+
     l1_from_master: List[str] = []
     if categories_df is not None and not categories_df.empty and "category_l1" in categories_df.columns:
         l1_from_master = [str(x).strip() for x in categories_df["category_l1"].dropna().unique().tolist() if str(x).strip()]
     l1_from_data = [str(x).strip() for x in df["category_l1"].dropna().unique().tolist() if str(x).strip()]
     l1_opts = ["すべて"] + list(dict.fromkeys(l1_from_master + l1_from_data))
-    sel_l1 = single_pill_selector("大分類フィルター", options=l1_opts, key="asset_flt_l1")
+    sel_l1 = single_pill_selector(
+        "大分類フィルター",
+        options=l1_opts,
+        key="asset_flt_l1",
+        format_func=lambda x: f"すべて ({total_cnt})" if x == "すべて" else f"{x} ({l1_counts.get(x, 0)})",
+    )
+
+    l2_from_master: List[str] = []
+    if (
+        categories_df is not None
+        and not categories_df.empty
+        and "category_l2" in categories_df.columns
+    ):
+        if sel_l1 == "すべて":
+            l2_from_master = [str(x).strip() for x in categories_df["category_l2"].dropna().unique().tolist() if str(x).strip()]
+        elif "category_l1" in categories_df.columns:
+            cat_l1_clean = categories_df["category_l1"].fillna("").astype(str).str.strip()
+            l2_from_master = [
+                str(x).strip()
+                for x in categories_df[cat_l1_clean == sel_l1]["category_l2"].dropna().unique().tolist()
+                if str(x).strip()
+            ]
 
     if sel_l1 == "すべて":
-        l2_pool = [str(x).strip() for x in df["category_l2"].dropna().unique().tolist() if str(x).strip()]
+        df_l1_scope = df
     else:
-        l2_pool = [
-            str(x).strip()
-            for x in df[df["category_l1"].astype(str).str.strip() == sel_l1]["category_l2"].dropna().unique().tolist()
-            if str(x).strip()
-        ]
-    l2_opts = ["すべて"] + list(dict.fromkeys(l2_pool))
-    sel_l2 = single_pill_selector("中分類フィルター", options=l2_opts, key="asset_flt_l2")
+        df_l1_scope = df[l1_series_clean == sel_l1]
+
+    l2_all_cnt = len(df_l1_scope)
+    l2_series_clean = df_l1_scope["category_l2"].fillna("").astype(str).str.strip()
+    l2_counts: Dict[str, int] = l2_series_clean[l2_series_clean != ""].value_counts().to_dict()
+    l2_from_data = [str(x).strip() for x in df_l1_scope["category_l2"].dropna().unique().tolist() if str(x).strip()]
+
+    l2_opts = ["すべて"] + list(dict.fromkeys(l2_from_master + l2_from_data))
+    sel_l2 = single_pill_selector(
+        "中分類フィルター",
+        options=l2_opts,
+        key="asset_flt_l2",
+        format_func=lambda x: f"すべて ({l2_all_cnt})" if x == "すべて" else f"{x} ({l2_counts.get(x, 0)})",
+    )
 
     # 地域・視点・深度・ステータス・キーワード
     fc1, fc2, fc3, fc4, fc5 = st.columns([1.2, 1.1, 1.0, 1.3, 1.6])
