@@ -120,7 +120,7 @@ def compute_persona_display_score(
 
 
 def parse_region_scope_to_3tier(region_scope: str, regions_df: pd.DataFrame) -> Tuple[str, str, str]:
-    """'中部/静岡県/西部' や '静岡県' 等のタグから3階層（地方・都道府県・地区）を安全復元する."""
+    """'中部/静岡県/西部' や '浜松' 等のタグから3階層（地方・都道府県・地区）を安全復元する（A-1具体地区優先）."""
     raw = str(region_scope or "").strip()
     if not raw or raw == "全国" or regions_df is None or regions_df.empty:
         return ("全国", "全国", "全国")
@@ -138,23 +138,78 @@ def parse_region_scope_to_3tier(region_scope: str, regions_df: pd.DataFrame) -> 
             r = sub.iloc[0]
             return (str(r["region_l1_area"]), str(r["region_l2_pref"]), str(r["region_l3_district"]))
 
+    # A-1: 都市名検索では「地方全体」「全県」より具体的な県内地区行を優先マッチさせる
+    specific_dist_df = active_df[
+        ~active_df["region_l3_district"].astype(str).isin(["全国", "地方全体", "全県"])
+    ]
+    pref_level_df = active_df[
+        ~active_df["region_l2_pref"].astype(str).isin(["全国", "地方全体"])
+    ]
+
     for token in reversed(parts):
         if len(token) < 2:
             continue
-        sub_dist = active_df[active_df["region_l3_district"].astype(str).str.contains(re.escape(token), na=False)]
+        sub_dist = specific_dist_df[
+            specific_dist_df["region_l3_district"].astype(str).str.contains(re.escape(token), na=False)
+        ]
         if not sub_dist.empty:
             r = sub_dist.iloc[0]
             return (str(r["region_l1_area"]), str(r["region_l2_pref"]), str(r["region_l3_district"]))
-        sub_pref = active_df[active_df["region_l2_pref"].astype(str).str.contains(re.escape(token), na=False)]
+        sub_pref = pref_level_df[
+            pref_level_df["region_l2_pref"].astype(str).str.contains(re.escape(token), na=False)
+        ]
         if not sub_pref.empty:
             r = sub_pref.iloc[0]
             return (str(r["region_l1_area"]), str(r["region_l2_pref"]), str(r["region_l3_district"]))
+        # 1) 具体的な県内地区の major_cities を最優先
+        sub_city_spec = specific_dist_df[
+            specific_dist_df["major_cities"].astype(str).str.contains(re.escape(token), na=False)
+        ]
+        if not sub_city_spec.empty:
+            r = sub_city_spec.iloc[0]
+            return (str(r["region_l1_area"]), str(r["region_l2_pref"]), str(r["region_l3_district"]))
+        # 2) 都道府県全県行
+        sub_city_pref = pref_level_df[
+            pref_level_df["major_cities"].astype(str).str.contains(re.escape(token), na=False)
+        ]
+        if not sub_city_pref.empty:
+            r = sub_city_pref.iloc[0]
+            return (str(r["region_l1_area"]), str(r["region_l2_pref"]), str(r["region_l3_district"]))
+        # 3) 広域地方全体行（フォールバック）
         sub_city = active_df[active_df["major_cities"].astype(str).str.contains(re.escape(token), na=False)]
         if not sub_city.empty:
             r = sub_city.iloc[0]
             return (str(r["region_l1_area"]), str(r["region_l2_pref"]), str(r["region_l3_district"]))
 
     return ("全国", "全国", "全国")
+
+
+def lookup_region_meta(region_path: str, regions_df: Optional[pd.DataFrame]) -> Optional[Dict[str, Any]]:
+    """region_path 文字列から 06_Region_Master の該当レコード辞書を復元する（S-5定点差分用）."""
+    if not region_path or str(region_path).strip() in ("", "全国") or regions_df is None or regions_df.empty:
+        return None
+    l1, l2, l3 = parse_region_scope_to_3tier(region_path, regions_df)
+    if l2 in ("", "全国"):
+        return None
+    active_df = regions_df[regions_df["is_active"].apply(to_bool)] if "is_active" in regions_df.columns else regions_df
+    sub = active_df[
+        (active_df["region_l1_area"].astype(str) == l1)
+        & (active_df["region_l2_pref"].astype(str) == l2)
+        & (active_df["region_l3_district"].astype(str) == l3)
+    ]
+    if not sub.empty:
+        return sub.iloc[0].to_dict()
+    return None
+
+
+def extract_region_tokens(region_meta: Optional[Dict[str, Any]]) -> List[str]:
+    """region_meta 辞書からブースト・検索用の地域トークン一覧を抽出する."""
+    if not region_meta:
+        return []
+    tokens: List[str] = []
+    for k in ("region_l2_pref", "region_l3_district", "major_cities", "key_industries", "regional_stat_keywords"):
+        tokens.extend(parse_csv_tokens(region_meta.get(k)))
+    return [t for t in tokens if t not in ("全国", "地方全体", "全県") and len(t) >= 2]
 
 
 def _extract_tokens(text: str) -> List[str]:
@@ -296,12 +351,7 @@ def route_three_layer_sources(
             pitfall_notes.append(pf)
         core_keywords.extend(_extract_tokens(str(sig.get("title", "")) + " " + str(sig.get("category_l2", ""))))
 
-    region_tokens: List[str] = []
-    if region_meta:
-        for k in ("region_l2_pref", "region_l3_district", "major_cities", "key_industries", "regional_stat_keywords"):
-            region_tokens.extend(parse_csv_tokens(region_meta.get(k)))
-        region_tokens = [t for t in region_tokens if t not in ("全国", "地方全体", "全県") and len(t) >= 2]
-
+    region_tokens = extract_region_tokens(region_meta)
     free_tokens = _extract_tokens(free_text)
     core_kw_lower = [k.lower() for k in (core_keywords + free_tokens) if len(k) >= 2]
 
@@ -467,11 +517,19 @@ def extract_diff_updates_since_history(
     parent_history: Dict[str, Any],
     snapshot_df: pd.DataFrame,
     topics_df: pd.DataFrame,
+    regions_df: Optional[pd.DataFrame] = None,
+    registry_df: Optional[pd.DataFrame] = None,
 ) -> Dict[str, Any]:
-    """定点観測用: 親履歴の created_at / base_date 以降に追加・発火した新着DB資料＆統計異常のみを抽出する."""
+    """定点観測用: 親履歴の base_date 以降の新着資料・監視統計系列・発火シグナル・地域コンテキストを統合抽出する（S-5修正）."""
     base_str = str(parent_history.get("base_date") or parent_history.get("created_at") or "").strip()[:10]
+    base_dt = _parse_date_safe(base_str)
     cat_l2 = str(parent_history.get("category_l2", "")).strip()
     cat_l1 = str(parent_history.get("category_l1", "")).strip()
+    hid = str(parent_history.get("history_id", "")).strip()
+    watch_series_set = {c.upper() for c in parse_csv_tokens(parent_history.get("watch_series_ids"))}
+    watch_kw_lower = [k.lower() for k in parse_csv_tokens(parent_history.get("watch_keywords")) if len(k) >= 2]
+    macro_db_ids = get_macro_db_ids(registry_df if registry_df is not None else pd.DataFrame())
+
     prev_ids: Set[str] = set()
     prev_notebooks: List[str] = []
     try:
@@ -493,33 +551,71 @@ def extract_diff_updates_since_history(
     except Exception:
         pass
 
+    region_meta = lookup_region_meta(str(parent_history.get("region_path", "")), regions_df)
+    cat_tokens = _extract_tokens(cat_l2) + _extract_tokens(cat_l1)
+
     new_docs: List[Dict[str, Any]] = []
+    watch_macro_series: List[Dict[str, Any]] = []
+    counterpart_series_ids: List[str] = []
+    pitfall_notes: List[str] = []
+
     if snapshot_df is not None and not snapshot_df.empty:
         for _, row in snapshot_df.iterrows():
             rec = row.to_dict()
             sid = str(rec.get("snapshot_id", "")).strip()
-            pub = str(rec.get("published_date", "")).strip()[:10]
-            if not sid or sid in prev_ids:
+            db_id = str(rec.get("db_id", "")).strip()
+            doc_code_upper = str(rec.get("doc_or_series_id", "")).strip().upper()
+            if not sid:
                 continue
-            if base_str and pub and pub < base_str:
+
+            # S-5: 監視対象の統計 Series_ID は日付に関わらず最新スナップショットを必ず復元
+            if db_id in macro_db_ids and doc_code_upper and doc_code_upper in watch_series_set:
+                watch_macro_series.append(rec)
+                for cp in parse_csv_tokens(rec.get("counterpart_refs")):
+                    if cp.upper() not in counterpart_series_ids:
+                        counterpart_series_ids.append(cp.upper())
+                pa = str(rec.get("pitfall_or_anchor_note", "")).strip()
+                if pa and pa not in pitfall_notes:
+                    pitfall_notes.append(f"[{doc_code_upper}] {pa}")
                 continue
-            hay = f"{rec.get('title', '')} {rec.get('category_tags', '')} {rec.get('source_sheet', '')}"
-            if (cat_l2 and any(tok in hay for tok in _extract_tokens(cat_l2))) or (
-                cat_l1 and any(tok in hay for tok in _extract_tokens(cat_l1))
-            ):
+
+            if sid in prev_ids:
+                continue
+            pub_dt = _parse_date_safe(rec.get("published_date"))
+            if base_dt and pub_dt and pub_dt < base_dt:
+                continue
+
+            hay = f"{rec.get('title', '')} {rec.get('category_tags', '')} {rec.get('source_sheet', '')} {rec.get('region_tags', '')}".lower()
+            matched_watch_kw = any(kw in hay for kw in watch_kw_lower)
+            matched_cat = any(tok in hay for tok in cat_tokens)
+            if matched_watch_kw or matched_cat:
                 new_docs.append(rec)
 
     new_signals: List[Dict[str, Any]] = []
     if topics_df is not None and not topics_df.empty:
         for _, row in topics_df.iterrows():
             rec = row.to_dict()
-            det = str(rec.get("detected_date", "")).strip()[:10]
-            if base_str and det and det < base_str:
+            det_dt = _parse_date_safe(rec.get("detected_date"))
+            if base_dt and det_dt and det_dt < base_dt:
                 continue
-            if (cat_l2 and str(rec.get("category_l2", "")).strip() == cat_l2) or (
-                cat_l1 and str(rec.get("category_l1", "")).strip() == cat_l1
-            ):
+
+            matched_watch_id = hid and (hid in str(rec.get("matched_watch_history_id", "")))
+            sig_codes = {c.upper() for c in parse_csv_tokens(rec.get("matched_macro_codes"))}
+            matched_series = bool(watch_series_set and (sig_codes & watch_series_set))
+            hay_sig = f"{rec.get('title', '')} {rec.get('summary', '')} {rec.get('why_now', '')}".lower()
+            matched_kw = any(kw in hay_sig for kw in watch_kw_lower)
+            matched_cat = (
+                (cat_l2 and str(rec.get("category_l2", "")).strip() == cat_l2)
+                or (cat_l1 and str(rec.get("category_l1", "")).strip() == cat_l1)
+            )
+            if matched_watch_id or matched_series or matched_kw or matched_cat:
                 new_signals.append(rec)
+                for cp in parse_csv_tokens(rec.get("counterpart_series_ids")):
+                    if cp.upper() not in counterpart_series_ids:
+                        counterpart_series_ids.append(cp.upper())
+                pf = str(rec.get("interpretation_pitfalls", "") or "").strip()
+                if pf and pf not in pitfall_notes:
+                    pitfall_notes.append(pf)
 
     new_docs.sort(key=lambda x: str(x.get("published_date", "")), reverse=True)
     new_signals.sort(key=lambda x: safe_int(x.get("total_score_100"), 0), reverse=True)
@@ -528,4 +624,8 @@ def extract_diff_updates_since_history(
         "new_docs": new_docs[:10],
         "new_signals": new_signals[:8],
         "prev_notebooks": prev_notebooks,
+        "region_meta": region_meta,
+        "watch_macro_series": watch_macro_series[: LIMITS["MAX_MACRO_SERIES_RECOMMENDED"]],
+        "counterpart_series_ids": counterpart_series_ids[:10],
+        "pitfall_notes": pitfall_notes[:6],
     }

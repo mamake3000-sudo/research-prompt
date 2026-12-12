@@ -1,4 +1,4 @@
-"""タブ1：広域シグナル・レーダー＆意思決定支援（テーマ未決定モード種別A＋複数シグナルバスケット選択）."""
+"""タブ1：広域シグナル・レーダー＆意思決定支援（テーマ未決定モード種別A＋直感ピル絞り込み＋即時バスケット選択）."""
 
 from __future__ import annotations
 
@@ -17,13 +17,28 @@ from config import (
     to_bool,
     today_jst_str,
 )
-from services.db_router import compute_persona_display_score
-from services.meta_prompt_engine import build_topic_selector_instruction, extract_clean_urls, is_google_news_redirect
+from services.db_router import compute_persona_display_score, extract_region_tokens
+from services.meta_prompt_engine import (
+    build_topic_selector_instruction,
+    extract_clean_urls,
+    is_google_news_redirect,
+)
 from services.sheets_client import (
     append_generation_history,
     build_history_id,
     update_topic_status,
 )
+from ui.widgets import score_tier_badge, single_pill_selector
+
+QUICK_FILTER_OPTIONS = [
+    ("ALL", "📋 すべて"),
+    ("HIGH", "🔥 重要65点+"),
+    ("GAP", "⚡ 逆張りギャップ"),
+    ("WATCH", "🔔 個人監視一致"),
+    ("STAT_EVT", "📊 統計・先回り"),
+    ("MARKET", "📈 株式6手法"),
+    ("DB_NEW", "📚 保有DB新着"),
+]
 
 
 def _format_breakdown(raw_json: Any) -> str:
@@ -46,10 +61,30 @@ def _format_breakdown(raw_json: Any) -> str:
         return "内訳なし"
 
 
+def _on_toggle_basket(tid: str) -> None:
+    """S-3修正: チェックボックス変更時のコールバックで同フレーム内にバスケット状態を即時同期する."""
+    chk_val = bool(st.session_state.get(f"basket_chk_{tid}", False))
+    cur: List[str] = list(st.session_state.get("radar_basket_ids", []))
+    if chk_val and tid not in cur:
+        cur.append(tid)
+    elif not chk_val and tid in cur:
+        cur.remove(tid)
+    st.session_state["radar_basket_ids"] = cur
+
+
+def _clear_basket() -> None:
+    """バスケットと個別チェックボックス状態を一括クリアする."""
+    for tid in list(st.session_state.get("radar_basket_ids", [])):
+        if f"basket_chk_{tid}" in st.session_state:
+            st.session_state[f"basket_chk_{tid}"] = False
+    st.session_state["radar_basket_ids"] = []
+
+
 def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> None:
     """タブ1全体を描画する."""
     topics_df = hub_data.get("topics", pd.DataFrame())
     templates_df = hub_data.get("templates", pd.DataFrame())
+    categories_df = hub_data.get("categories", pd.DataFrame())
     persona = cfg["persona"]
 
     st.subheader("📡 広域シグナル・レーダー＆意思決定支援")
@@ -63,9 +98,10 @@ def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> 
     else:
         all_rows = topics_df.to_dict(orient="records")
 
-    # 視点別非破壊スコアで並べ替え（シート値は変更しない）
+    # A-4修正: アクティブ地域トークンを視点別スコア算出へ正しく接続
+    active_region_tokens = extract_region_tokens(st.session_state.get("active_region_meta"))
     for r in all_rows:
-        r["_display_score"] = compute_persona_display_score(r, persona)
+        r["_display_score"] = compute_persona_display_score(r, persona, active_region_tokens)
     all_rows.sort(
         key=lambda x: (x["_display_score"], str(x.get("detected_date", ""))),
         reverse=True,
@@ -82,23 +118,20 @@ def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("未処理シグナル総数", f"{len(new_rows)}件")
         m2.metric("重要度★4〜5（65点以上）", f"{len(top_star_rows)}件")
-        stat_cnt = sum(1 for r in new_rows if str(r.get("origin_type", "")) in ("STAT_ALERT", "UPCOMING_EVENT", "MARKET_SIGNAL_ALERT"))
+        stat_cnt = sum(
+            1 for r in new_rows
+            if str(r.get("origin_type", "")) in ("STAT_ALERT", "UPCOMING_EVENT", "MARKET_SIGNAL_ALERT")
+        )
         gap_cnt = sum(1 for r in new_rows if to_bool(r.get("is_gap_alert", False)))
         m3.metric("統計異常・先回り・株式", f"{stat_cnt}件")
         m4.metric("⚡ 逆張りギャップ", f"{gap_cnt}件")
 
         auto_trigger = bool(st.session_state.pop("_auto_trigger_topic_selector", False))
-        col_btn1, col_btn2 = st.columns([2, 1])
-        with col_btn1:
-            gen_selector = st.button(
-                "🤖 AIに今日の調査テーマを5案提案させる（種別A 指令書生成・API消費ゼロ）",
-                type="primary",
-                use_container_width=True,
-            )
-        with col_btn2:
-            if st.button("🧹 選択バスケットを空にする", use_container_width=True):
-                st.session_state["radar_basket_ids"] = []
-                st.rerun()
+        gen_selector = st.button(
+            "🤖 AIに今日の調査テーマを5案提案させる（種別A 指令書生成・API消費ゼロ）",
+            type="primary",
+            use_container_width=True,
+        )
 
         if gen_selector or auto_trigger:
             source_pool = new_rows if new_rows else all_rows
@@ -160,23 +193,64 @@ def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> 
     st.divider()
 
     # ------------------------------------------------------------------
-    # 下部：4系統シグナル・絞り込み＆複数バスケット選択
+    # 中部：直感クイック絞り込みピル ＆ 大分類ドリルダウン
     # ------------------------------------------------------------------
     st.markdown("#### 🔎 4系統シグナル一覧 ＆ 複数バスケット選択")
 
-    f1, f2, f3, f4 = st.columns([2, 1.4, 1.2, 1.4])
-    all_origins = list(ORIGIN_TYPE_LABELS.keys())
-    sel_origins = f1.multiselect(
-        "系統フィルタ",
-        options=all_origins,
-        default=["STAT_ALERT", "UPCOMING_EVENT", "MARKET_SIGNAL_ALERT", "GAP_ALERT", "DB_NEW_ARRIVAL", "EXT_TREND"],
-        format_func=lambda k: ORIGIN_TYPE_LABELS.get(k, k),
+    qf_keys = [k for k, _ in QUICK_FILTER_OPTIONS]
+    qf_labels = dict(QUICK_FILTER_OPTIONS)
+    quick_filter = single_pill_selector(
+        "クイック絞り込み",
+        options=qf_keys,
+        key="radar_quick_filter",
+        format_func=lambda k: qf_labels[k],
     )
-    sel_statuses = f2.multiselect("ステータス", options=["NEW", "HOLD", "USED", "ARCHIVED"], default=["NEW", "HOLD"])
-    min_score = f3.slider("最低スコア", min_value=0, max_value=100, value=0, step=5)
-    lookback_days = f4.selectbox("検知期間", options=[3, 7, 14, 30, 90], index=2, format_func=lambda d: f"直近{d}日以内")
 
-    kw_query = st.text_input("キーワード検索（見出し・要約・統計ID・カテゴリー）", placeholder="例: 日銀, 関税, 自動車, JP_CPI_CORE")
+    # 大分類カテゴリーピル
+    l1_choices = ["すべて"]
+    if categories_df is not None and not categories_df.empty and "category_l1" in categories_df.columns:
+        l1_choices += list(dict.fromkeys(categories_df["category_l1"].astype(str).tolist()))
+    else:
+        l1_choices += list(dict.fromkeys(str(r.get("category_l1", "")).strip() for r in all_rows if str(r.get("category_l1", "")).strip()))
+
+    sel_cat_l1 = single_pill_selector(
+        "大分類カテゴリー絞り込み",
+        options=l1_choices,
+        key="radar_cat_l1_filter",
+    )
+
+    kw_col, adv_col = st.columns([3, 1.2])
+    kw_query = kw_col.text_input(
+        "キーワード検索（見出し・要約・統計ID・カテゴリー）",
+        placeholder="例: 日銀, 関税, 自動車, JP_CPI_CORE",
+        key="radar_kw_query",
+    )
+    lookback_days = adv_col.selectbox(
+        "検知期間",
+        options=[3, 7, 14, 30, 90],
+        index=2,
+        format_func=lambda d: f"直近{d}日以内",
+        key="radar_lookback_days",
+    )
+
+    with st.expander("🎛️ 詳細フィルタ（系統・ステータス・最低スコア）", expanded=False):
+        f1, f2, f3 = st.columns([2.2, 1.4, 1.4])
+        all_origins = list(ORIGIN_TYPE_LABELS.keys())
+        # A-4修正: 手動登録・オンデマンド系も含め全系統を初期選択
+        sel_origins = f1.multiselect(
+            "系統フィルタ",
+            options=all_origins,
+            default=all_origins,
+            format_func=lambda k: ORIGIN_TYPE_LABELS.get(k, k),
+            key="radar_sel_origins",
+        )
+        sel_statuses = f2.multiselect(
+            "ステータス",
+            options=["NEW", "HOLD", "USED", "ARCHIVED"],
+            default=["NEW", "HOLD"],
+            key="radar_sel_statuses",
+        )
+        min_score = f3.slider("最低スコア", min_value=0, max_value=100, value=0, step=5, key="radar_min_score")
 
     cutoff_str = (now_jst() - timedelta(days=int(lookback_days))).strftime("%Y-%m-%d")
     filtered: List[Dict[str, Any]] = []
@@ -187,6 +261,22 @@ def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> 
         orig = str(r.get("origin_type", "")).upper()
         if sel_origins and orig not in sel_origins:
             continue
+        if sel_cat_l1 != "すべて" and str(r.get("category_l1", "")).strip() != sel_cat_l1:
+            continue
+        # クイック絞り込み判定
+        if quick_filter == "HIGH" and r["_display_score"] < 65:
+            continue
+        elif quick_filter == "GAP" and not to_bool(r.get("is_gap_alert", False)):
+            continue
+        elif quick_filter == "WATCH" and not str(r.get("matched_watch_history_id", "")).strip():
+            continue
+        elif quick_filter == "STAT_EVT" and orig not in ("STAT_ALERT", "UPCOMING_EVENT"):
+            continue
+        elif quick_filter == "MARKET" and orig != "MARKET_SIGNAL_ALERT":
+            continue
+        elif quick_filter == "DB_NEW" and orig != "DB_NEW_ARRIVAL":
+            continue
+
         if r["_display_score"] < min_score:
             continue
         det_d = str(r.get("detected_date", "")).strip()[:10]
@@ -201,25 +291,42 @@ def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> 
                 continue
         filtered.append(r)
 
-    # バスケット選択状態管理
+    # ------------------------------------------------------------------
+    # 常設バスケット・サマリーバー（S-3修正によりチェック即時反映）
+    # ------------------------------------------------------------------
     if "radar_basket_ids" not in st.session_state:
         st.session_state["radar_basket_ids"] = []
-    basket_ids: List[str] = list(st.session_state["radar_basket_ids"])
+    id_map = {str(r.get("topic_id", "")): r for r in all_rows}
+    basket_ids: List[str] = [tid for tid in st.session_state["radar_basket_ids"] if tid in id_map]
+    st.session_state["radar_basket_ids"] = basket_ids
 
-    # バスケット転送アクションバー
-    b_col1, b_col2 = st.columns([3, 1.5])
-    with b_col1:
-        st.caption(f"表示中: **{len(filtered)}件** ｜ 現在のバスケット選択: **{len(basket_ids)}件**（複数掛け合わせ可能）")
-    with b_col2:
-        send_basket = st.button(
-            f"➡️ 選択した {len(basket_ids)}件をタブ2ビルダーへ送る",
-            type="primary",
-            disabled=len(basket_ids) == 0,
-            use_container_width=True,
-        )
+    with st.container(border=True):
+        b_col1, b_col2, b_col3 = st.columns([3.2, 1.4, 1.0])
+        with b_col1:
+            if basket_ids:
+                chips = " / ".join(f"`{str(id_map[tid].get('title', ''))[:24]}…`" for tid in basket_ids[:3])
+                more = f" ほか+{len(basket_ids) - 3}件" if len(basket_ids) > 3 else ""
+                st.markdown(f"🧺 **バスケット選択中: {len(basket_ids)}件**（表示中 {len(filtered)}件）  \n{chips}{more}")
+            else:
+                st.markdown(f"📋 表示中: **{len(filtered)}件** ｜ 左端のチェックボックスで複数シグナルを掛け合わせ選択できます。")
+        with b_col2:
+            send_basket = st.button(
+                f"➡️ 選択 {len(basket_ids)}件をタブ2へ送る",
+                type="primary",
+                disabled=len(basket_ids) == 0,
+                use_container_width=True,
+                key="radar_send_basket_btn",
+            )
+        with b_col3:
+            st.button(
+                "🧹 選択クリア",
+                disabled=len(basket_ids) == 0,
+                use_container_width=True,
+                on_click=_clear_basket,
+                key="radar_clear_basket_btn",
+            )
 
     if send_basket and basket_ids:
-        id_map = {str(r.get("topic_id", "")): r for r in all_rows}
         chosen = [id_map[tid] for tid in basket_ids if tid in id_map]
         if chosen:
             st.session_state["pending_builder_payload"] = {
@@ -230,10 +337,12 @@ def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> 
             st.rerun()
 
     if not filtered:
-        st.info("現在のフィルタ条件に一致するシグナルがありません。フィルタ条件を緩和してください。")
+        st.info("現在のフィルタ条件に一致するシグナルがありません。クイック絞り込みや詳細フィルタを緩和してください。")
         return
 
-    # シグナルカード描画（最大30件）
+    # ------------------------------------------------------------------
+    # シグナルカード描画（最大30件・スコア帯カラーバッジ付き）
+    # ------------------------------------------------------------------
     for r in filtered[:30]:
         tid = str(r.get("topic_id", "")).strip()
         orig = str(r.get("origin_type", ""))
@@ -241,29 +350,29 @@ def render_tab_radar(hub_data: Dict[str, pd.DataFrame], cfg: Dict[str, Any]) -> 
         dir_lbl = ALERT_DIRECTION_LABELS.get(str(r.get("alert_direction", "NEUTRAL")), "")
         score_100 = safe_int(r.get("total_score_100"), safe_int(r.get("priority_score"), 3) * 18)
         disp_sc = r["_display_score"]
-        stars = "★" * max(1, min(5, safe_int(r.get("priority_score"), 3)))
-        gap_badge = " ⚡逆張りギャップ" if to_bool(r.get("is_gap_alert", False)) else ""
-        watch_badge = f" 🔔監視一致({r.get('matched_watch_history_id')})" if str(r.get("matched_watch_history_id", "")).strip() else ""
+        gap_badge = " ｜ ⚡**逆張りギャップ**" if to_bool(r.get("is_gap_alert", False)) else ""
+        watch_badge = f" ｜ 🔔**監視一致**(`{r.get('matched_watch_history_id')}`)" if str(r.get("matched_watch_history_id", "")).strip() else ""
+
+        # チェックボックス初期値同期（ウィジェット描画前）
+        chk_key = f"basket_chk_{tid}"
+        if chk_key not in st.session_state:
+            st.session_state[chk_key] = tid in basket_ids
 
         with st.container(border=True):
-            top_l, top_r = st.columns([0.8, 9.2])
-            checked = top_l.checkbox(
+            top_l, top_r = st.columns([0.6, 9.4])
+            top_l.checkbox(
                 "選択",
-                value=(tid in basket_ids),
-                key=f"basket_chk_{tid}",
+                key=chk_key,
+                on_change=_on_toggle_basket,
+                args=(tid,),
                 label_visibility="collapsed",
             )
-            if checked and tid not in basket_ids:
-                basket_ids.append(tid)
-                st.session_state["radar_basket_ids"] = basket_ids
-            elif not checked and tid in basket_ids:
-                basket_ids.remove(tid)
-                st.session_state["radar_basket_ids"] = basket_ids
 
+            badge_md = score_tier_badge(disp_sc)
             top_r.markdown(
-                f"**{r.get('title', '(無題)')}**  \n"
-                f"`{score_100}点`（視点補正 `{disp_sc}` / {stars}） ｜ {orig_lbl} ｜ {dir_lbl}{gap_badge}{watch_badge}  \n"
-                f"分類: `{r.get('category_l1', '')} ＞ {r.get('category_l2', '')}` ｜ 地域: `{r.get('region_scope', '全国')}` ｜ 検知日: `{r.get('detected_date', '')}` ｜ 状態: `{r.get('status', 'NEW')}`"
+                f"{badge_md}（元スコア `{score_100}`） **{r.get('title', '(無題)')}**  \n"
+                f"{orig_lbl} ｜ {dir_lbl}{gap_badge}{watch_badge}  \n"
+                f"分類: `{r.get('category_l1', '')} ＞ {r.get('category_l2', '')}` ｜ 地域: `{r.get('region_scope', '全国')}` ｜ 検知日: `{str(r.get('detected_date', ''))[:10]}` ｜ 状態: `{r.get('status', 'NEW')}`"
             )
             if str(r.get("summary", "")).strip():
                 st.write(str(r["summary"]))

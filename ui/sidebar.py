@@ -1,4 +1,4 @@
-"""共通サイドバーUI（鮮度メトリクス・共通設定・テンプレート連動ガードレール）."""
+"""共通サイドバーUI（鮮度メトリクス・異常検知・共通設定・テンプレート連動ガードレール）."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def render_sidebar(hub_data: Dict[str, pd.DataFrame], auth_user: str) -> Dict[st
         st.markdown(f"### 🧭 Research Prompt Hub `v{APP_VERSION}`")
         st.caption(f"ログイン中: `{auth_user}` ｜ API消費ゼロ運用")
 
-        # 1. データ鮮度・アラート概況
+        # 1. データ鮮度・アラート概況（S-6: WARN/ERROR DBおよび外部RSS異常を明示）
         metrics = get_hub_freshness_metrics(hub_data)
         st.markdown("#### 📡 ハブDB鮮度・稼働状況")
         c1, c2 = st.columns(2)
@@ -69,9 +69,31 @@ def render_sidebar(hub_data: Dict[str, pd.DataFrame], auth_user: str) -> Dict[st
         c3, c4 = st.columns(2)
         c3.metric("未処理シグナル", f"{metrics['new_signal_count']}件")
         c4.metric("Tier3未同期URL", f"{metrics['tier3_count']}件")
+        c5, c6 = st.columns(2)
+        c5.metric("📚 資産庫(ACTIVE)", f"{metrics.get('active_asset_count', 0)}件")
+        c6.metric("⏰ 見直し期限到来", f"{metrics.get('due_asset_count', 0)}件")
         if metrics["gap_alert_count"] > 0:
             st.warning(f"⚡ 逆張りギャップ検知: {metrics['gap_alert_count']}件")
-        st.caption(f"最終同期: {metrics['last_sync_at']}")
+
+        warn_dbs = metrics.get("warn_dbs", [])
+        err_exts = metrics.get("error_external_sources", [])
+        if warn_dbs or err_exts:
+            parts = []
+            if warn_dbs:
+                parts.append(f"DB同期注意 {len(warn_dbs)}件")
+            if err_exts:
+                parts.append(f"外部RSS異常 {len(err_exts)}件")
+            with st.expander(f"⚠️ 稼働ヘルス注意（{' / '.join(parts)}）", expanded=False):
+                if warn_dbs:
+                    st.markdown("**DB同期持ち越し・エラー (`00_DB_Registry`)**")
+                    for w in warn_dbs:
+                        st.caption(f"- `{w['db_id']}` [{w['status']}]: {w['message'] or '詳細なし'}")
+                if err_exts:
+                    st.markdown("**外部ソース取得異常 (`07_External_Sources`)**")
+                    for e in err_exts:
+                        st.caption(f"- `{e['ext_id']}` ({e['source_name']}): {e['status']} {e['error_msg']}")
+
+        st.caption(f"最終正常同期: {metrics['last_sync_at']}")
 
         if st.button("🔄 最新データを再読込（キャッシュ更新）", use_container_width=True):
             clear_hub_cache()
@@ -140,7 +162,6 @@ def render_sidebar(hub_data: Dict[str, pd.DataFrame], auth_user: str) -> Dict[st
         gr_id_to_name = {str(g["template_id"]): str(g.get("template_name", g["template_id"])) for g in all_grs}
         all_gr_ids = list(gr_id_to_name.keys())
 
-        # multiselect クラッシュ防止のため有効候補へ安全フィルタ
         cur_gr = [g for g in st.session_state.get("selected_guardrails", []) if g in gr_id_to_name]
         st.session_state["selected_guardrails"] = cur_gr
 
@@ -161,4 +182,5 @@ def render_sidebar(hub_data: Dict[str, pd.DataFrame], auth_user: str) -> Dict[st
         "meta_mode": meta_mode,
         "verbosity": verbosity,
         "selected_guardrails": selected_guardrails,
+        "freshness_metrics": metrics,
     }

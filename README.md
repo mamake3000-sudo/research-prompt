@@ -1,69 +1,64 @@
-# DB統合 調査意思決定＆メタ指令書ビルダー（Research Prompt Hub v2.0.2）
+# 🧭 Research Prompt Hub `v2.2.0`
 
-Google Drive上の既存6大データベース（公庫・日銀・海外情報・国際経済・マクロ経済統計505系列・株式6手法監視ボード）＋補助結合3DB（公表カレンダー・統計ディクショナリ・全DB横断オントロジー）と、25公式RSS＋YouTube19チャンネルを裏付けエンジンとして活用し、**完全無料・API消費ゼロ（Google AI Pro 連携）**で「AI向けメタ指令書（種別A：調査テーマ選定指令書／種別B：6層調査プロンプト生成指示）」を生成する Streamlit Webアプリケーションです。
+保有6大データベース（公庫・日銀・海外情報・国際経済・マクロ経済統計505系列・株式6手法）× 公式RSS/Atom × YouTube19ch × 統計異常5類型を統合し、**Google AI Pro（Geminiチャット / Deep Research / NotebookLM）へそのまま貼り付けられる高品質メタ指令書**を生成する、完全無料・API消費ゼロの Streamlit Web アプリです。
 
-## v2.0.2 の主な特徴（v1.0.1 からの刷新点）
+## ✨ v2.2.0 の主なアップデート（レポート＆最終プロンプト資産庫・4タブ構成）
 
-- **完全無料・API消費ゼロ構成**：`google-genai` 依存を完全撤廃。Streamlit 側は決定論的メタ指令書エンジンに特化し、生成したメタ指令書を Google AI Pro（Geminiチャット／Deep Research／NotebookLM）へコピー＆ペーストして壁打ち・調査を実行します。
-- **2つの利用モード（テーマ未決定 × テーマ決定）**：
-  - **種別A（テーマ未決定モード）**：4系統シグナル（統計異常・先回り・株式6手法・DB新着・広域トレンド・逆張りギャップ）の上位群を自動パックし、Web直近48時間トレンドと突合して「今日調べるべき5案」をAIに提案させる指令書をワンクリック出力。
-  - **種別B（6層メタ指令書）**：複数シグナルのバスケット掛け合わせ、地域3階層、3層スコープ（Layer 1 コア根拠／Layer 2 広域クロス検証／Layer 3 対照・反証枠）、統計ディクショナリ解釈注意点、およびAI自己監査ゲートを凝縮出力（標準3,000〜6,000字／詳細フル展開切替＋トークン目安表示）。
-- **S-1〜S-8・A-1〜A-4 全監査項目是正済**：
-  - 全シート読込時にA列主キー空行（チェックボックス `FALSE` ゴミ行）を完全遮断。
-  - 統計異常・逆張りギャップ・実在24冊 NotebookLM 正式名解決・Googleニュース一次報道再検索注釈に対応。
-  - タブ3（生成履歴）から翌朝GASへ自動連動するパーソナル監視トリガー（`watch_series_ids` / `watch_keywords`）および前回基準日以降の定点観測差分メタ指令書生成に対応。
+- **4タブ構成へ拡張**：タブ4 `📚 レポート＆最終プロンプト資産庫`（`08_Report_Asset_Ledger`・全23列連携）を新設。
+  1. **🔎 ① 検索・閲覧＆改版履歴**：2階層カテゴリーピル・地域/視点/深度/ステータス（既定 `ACTIVE`）・横断検索、最終プロンプト全文コピー＆`.md`保存、同一 `series_key` の改版履歴タイムライン、ステータス変更・URL/タグ追記。
+  2. **🔄 ② 最新データでリバイス＆差分比較**：前回基準日以降の新着資料・統計へ `🆕前回以降の新着` / `📌前回使用済` バッジを付与し、`st.data_editor` で差し替え選択 → 5層統合指令書（前回骨格継承＋最新データパック＋4列差分比較表出力ルール＋末尾JSONルール）を生成、およびタブ2ビルダーへの条件フル引き継ぎに対応。
+  3. **📥 ③ 1ペースト登録＆Google Docs自動保存**：種別Bメタ指令書末尾へ標準付与される `// === RESEARCH_PROMPT_HUB_ASSET_V1 ===` JSONブロックを1ペーストで自動抽出・正規化。既存 `series_key` 一致時は自動で `Rev+1` & `parent_report_id` を提案し、保存時に旧 `ACTIVE` 版を自動 `SUPERSEDED` 化。
+- **Google Docs 自動生成（経路B）＆手動URLフォールバック（経路A）**：`.streamlit/secrets.toml` に任意の `[publisher]`（`gas_webapp_url`, `token`, `folder_id`）を設定すると Python標準 `urllib.request` のみで GAS Web App 経由の Google Doc 自動生成が可能（`requirements.txt` 追加依存ゼロ）。未設定・エラー時は経路A（URL手動指定で台帳保存）へ安全にフォールバック。
+- **タブ3 履歴との相互連携**：`05_Generation_History` の各履歴に紐づく `08_Report_Asset_Ledger` 登録済みレポート件数・最新Docリンクを補足表示。
 
-## v2.0.2 の追加改善点（v2.0.1 からの改修）
+## ✨ v2.1.0 の主なアップデート（全面監査是正＋UI/UX刷新）
 
-- **参照 NotebookLM の3冊キャップ撤廃＆全24冊自由選択**：タブ2で保有24冊（日銀6・公庫6・海外6・国際経済6）から上限なしで自由に選択・追加（隣接カテゴリー推奨NBのワンクリック追加含む）できるよう改修。
-- **4冊以上時の自動分割精読リレー指示**：参照Notebookが4冊以上になった場合、1ターン最大3冊ずつのフェーズ割り当て（Phase 1〜N＋最終統合・レッドチーム反証）をメタ指令書へ自動挿入し、精読精度の低下・タイムアウトを防止。
-- **タブ遷移エラー修正（`_pending_nav_tab` 遅延反映）**：タブ1からタブ2への転送ボタン押下時に発生していた `StreamlitWidgetAlreadyInstantiatedError` を、`app.py` 描画前の遅延状態反映へ変更して解消。
+### セキュリティ・不具合修正（Wave 1）
+- **S-1 認証強化**：Cloud Run IAP 透過認証ヘッダー（`X-Goog-Authenticated-User-Email`）をオプトイン化（`[auth].trust_iap_header = true` 明示時のみ有効。Streamlit Community Cloud 等の Public 運用時は既定 `false` でヘッダー偽装を遮断）。
+- **S-2 手動追加検索の安定化**：Layer 1 手動追加検索を独立確定リスト方式へ分離し、検索語変更時の `StreamlitAPIException` クラッシュを解消（複数検索語からの積み上げ追加・個別削除に対応）。
+- **S-3 バスケット選択の即時同期**：タブ1のチェックボックスに `on_change` コールバックを導入し、1件目選択直後から上部の「タブ2へ送る」ボタンと件数が即座に反映。
+- **S-4 3層スコープ選択の0件解除＆コンテキスト連動**：不要な層の0件解除を保持しつつ、カテゴリー／バスケット／Notebook切替時のみ推奨資料へ自動同期。
+- **S-5 定点観測差分メタ指令書の完全復元**：タブ3の差分生成で `region_path`（地域3階層）・`watch_series_ids`（監視統計系列）・`watch_keywords`・対照系列・解釈注意点を自動復元・注入。タブ2ビルダーへの引継ボタンおよび直接履歴保存ボタンを追加。
+- **S-6 稼働ヘルス可視化**：サイドバーの鮮度パネルに `00_DB_Registry` の持ち越し・エラー（`WARN`/`ERROR`）および `07_External_Sources` の取得異常（HTTP 403等）を警告表示。
+- **A-1 / A-3 / A-4 / A-6**：都市名からの地域3階層復元で具体地区行を優先（例：「浜松」→「中部/静岡県/西部（遠州）」）、タブ遷移時の旧生成結果残留クリア、地域ブースト接続、全系統初期表示、動的キャプション集計に対応。
 
-## ディレクトリ構成（全16ファイル）
+### UI/UX 刷新（Wave 2）
+- **階層選択の直感化**：
+  - **カテゴリー2階層**：大分類6領域 → 中分類 → 切り口を横並びピルボタンで1クリック切替。
+  - **地域3階層**：頻出地域（全国／静岡県・西部（遠州）／静岡県・全県／中部・東海圏）を1クリック選択＋その他地域のみ3段カスケード展開。
+  - **NotebookLM 24冊**：4系統（🏛️日銀6・🏦公庫6・🌐海外6・📊国際経済6）の階層マトリクス＋`⭐推奨`バッジ＋系統一括ON/OFF＋4冊以上時のリレー構成リアルタイムプレビュー。
+- **タブ1 視認性向上**：クイック絞り込みピル（重要65点+／逆張りギャップ／個人監視一致／統計・先回り／株式6手法／DB新着）＋大分類ピル＋スコア帯カラーバッジ（🔴80+ / 🟠65+ / 🔵50+）。
+- **タブ2 資料テーブル選択**：3層スコープとマクロ統計を `st.data_editor` のチェックボックス付き一覧表へ刷新し、タイトル全文・ティア・公表日・適合スコアを見ながらON/OFF可能。
+- **タブ3 定点観測俯瞰ボード**：9トラックを含む定点観測ポートフォリオの期限・監視・レポート有無を一覧表で俯瞰表示。
 
-```text
-research-prompt-app/
-├── app.py                        # エントリポイント（認証・シーン別プリセット4種・3タブ統括）
-├── config.py                     # 定数・8シート物理カラム・3層上限・実在24冊Notebook解決マップ
-├── services/
-│   ├── __init__.py
-│   ├── auth.py                   # SHA-256パスワードハッシュ認証 / Cloud Run IAP透過認証
-│   ├── sheets_client.py          # ハブ8シート5分キャッシュ読込（S-1空行防御）＆非破壊書込
-│   ├── db_router.py              # 3層スコープ振分・隣接カテゴリー連想・視点補正・差分抽出
-│   └── meta_prompt_engine.py     # API消費ゼロ・種別A/B（6層メタ指令書）・日本語URL保護
-├── ui/
-│   ├── __init__.py
-│   ├── sidebar.py                # 鮮度メトリクス・共通設定・テンプレート連動ガードレール
-│   ├── tab_radar.py              # タブ1：広域シグナル・レーダー＆種別A＆バスケット選択
-│   ├── tab_builder.py            # タブ2：3層スコープ＆地域3階層＆種別Bメタ指令書ビルダー
-│   └── tab_history.py            # タブ3：生成履歴・定点観測差分＆翌朝監視トリガー管理
-├── .streamlit/
-│   └── secrets.toml.example      # Secrets設定テンプレート（APIキー不要）
-├── requirements.txt              # streamlit / pandas / gspread / google-auth
-├── .gitignore
-└── README.md
+## 🚀 セットアップ・起動手順
+
+```bash
+pip install -r requirements.txt
+cp .streamlit/secrets.toml.example .streamlit/secrets.toml
+# .streamlit/secrets.toml に hub_spreadsheet_id / gcp_service_account / auth.password_sha256 を設定
+streamlit run app.py
 ```
 
-## ローカル起動手順
+### パスワードハッシュ（`password_sha256`）の生成方法
 
-1. 仮想環境を作成し、依存パッケージをインストールします。
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate  # Windows: .venv\Scriptsctivate
-   pip install -r requirements.txt
-   ```
-2. `.streamlit/secrets.toml.example` を `.streamlit/secrets.toml` へコピーし、以下を設定します。
-   - `auth.password_sha256`（推奨：SHA-256ハッシュ）または `auth.password`
-   - `google.hub_spreadsheet_id`：`Research_Prompt_Hub_DB` のスプレッドシートID
-   - `gcp_service_account`：Google Cloud で発行したサービスアカウントJSON情報
-3. **最小権限設定**：サービスアカウントの `client_email` に、`Research_Prompt_Hub_DB` **のみ**編集権限を付与します（既存の4大DBやマクロ統計DB・株式分析DBへは権限を付与しません）。
-4. アプリを起動します。
-   ```bash
-   streamlit run app.py
-   ```
+```bash
+python -c "import getpass, hashlib; pw=getpass.getpass(); print(hashlib.sha256(pw.encode('utf-8')).hexdigest())"
+```
 
-## Streamlit Community Cloud デプロイ手順
+## 📁 ファイル構成（全20ファイル）
 
-1. GitHub のプライベートリポジトリへ `research-prompt-app/` 一式をプッシュします（`.streamlit/secrets.toml` は `.gitignore` 対象）。
-2. Streamlit Community Cloud でリポジトリを選択し、Main file path に `app.py` を指定します。
-3. App settings の **Secrets** 欄へ `.streamlit/secrets.toml` の内容を貼り付けてデプロイします。
+- `app.py` — エントリポイント・シーン別プリセット・画面遷移
+- `config.py` — 全9シート定義（`08_Report_Asset_Ledger` 23列含む）・NotebookLM 24冊4系統マスタ・クイック地域プリセット
+- `services/auth.py` — SHA-256認証・オプトイン式 IAP 透過認証
+- `services/sheets_client.py` — ハブスプレッドシート読込・非破壊書込・稼働ヘルスメトリクス
+- `services/db_router.py` — 3層スコープ自動ルーティング・地域復元・定点差分抽出
+- `services/meta_prompt_engine.py` — 種別A／種別B 6層メタ指令書・新着差分抽出・5層リバイス指令書エンジン
+- `services/asset_parser.py` — `RESEARCH_PROMPT_HUB_ASSET_V1` 資産メタJSON抽出・正規化パーサー
+- `services/doc_publisher.py` — 経路B（GAS Web App経由Google Docs自動生成・標準ライブラリのみ）
+- `ui/widgets.py` — 互換ピル選択ヘルパー・スコア帯カラーバッジ
+- `ui/sidebar.py` — 鮮度＆稼働ヘルス・共通設定・テンプレート連動ガードレール
+- `ui/tab_radar.py` — タブ1：広域シグナル・レーダー＆テーマ選定
+- `ui/tab_builder.py` — タブ2：3層スコープ＆メタ指令書ビルダー
+- `ui/tab_history.py` — タブ3：生成履歴・定点観測ポートフォリオ＆差分生成
+- `ui/tab_assets.py` — タブ4：レポート＆最終プロンプト資産庫（検索・改版履歴／リバイス＆差分比較／1ペースト登録）
